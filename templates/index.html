@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Démo : chiffrement dans PostgreSQL</title>
+<style>
+  :root { --bg:#f6f8fa; --card:#fff; --ink:#1b2733; --mut:#5b6b7b; --blue:#336791; --red:#b42318; --green:#15803d; --line:#d9e2ec; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1720; --card:#17212c; --ink:#e6edf3; --mut:#9fb0c0; --blue:#6aa6d8; --red:#f97066; --green:#4ade80; --line:#2a3947; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 24px; margin: 8px 0 2px; color: var(--blue); }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .sub { color: var(--mut); margin: 0 0 16px; }
+  .card { background: var(--card); border:1px solid var(--line); border-radius: 10px; padding: 16px; margin: 14px 0; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  table { width:100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align:left; padding: 5px 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  td.mono { word-break: break-all; }
+  td:first-child { width: 34px; }
+  th { color: var(--mut); font-weight: 600; }
+  code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .bad { border-left: 4px solid var(--red); } .good { border-left: 4px solid var(--green); }
+  .tag { display:inline-block; font-size: 11px; font-weight:700; padding: 1px 8px; border-radius: 99px; color:#fff; }
+  .tag.r { background: var(--red); } .tag.g { background: var(--green); }
+  form { display:flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+  label { display:flex; flex-direction: column; font-size: 12px; color: var(--mut); gap: 2px; }
+  input { padding: 7px 9px; border:1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font-size: 14px; }
+  button { padding: 8px 14px; border:0; border-radius: 6px; background: var(--blue); color:#fff; font-weight:600; cursor:pointer; font-size: 14px; }
+  button.ghost { background: transparent; color: var(--mut); border:1px solid var(--line); }
+  .flash { padding: 10px 12px; border-radius: 8px; margin: 12px 0; font-weight: 600; }
+  .flash.ok { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
+  .flash.err { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--red); }
+  .note { color: var(--mut); font-size: 13px; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Démo : chiffrer et hacher dans PostgreSQL</h1>
+  <p class="sub">Les mêmes données sont enregistrées dans deux tables. Comparez ce que verrait quelqu'un qui volerait la base. <b>N'entrez aucune vraie donnée</b> : cette démo est publique.</p>
+
+  {% if msg %}<div class="flash {{ kind }}">{{ msg }}</div>{% endif %}
+
+  <section class="card">
+    <h2>1. Ajouter un client</h2>
+    <form method="post" action="{{ url_for('register') }}">
+      <label>Nom<input name="nom" required maxlength="60" placeholder="Fatou"></label>
+      <label>Téléphone<input name="telephone" required maxlength="20" placeholder="+22670123456"></label>
+      <label>Mot de passe<input name="mot_de_passe" required maxlength="72" placeholder="MonSecret123"></label>
+      <button>Enregistrer</button>
+    </form>
+    <p class="note">Chaque ajout écrit une ligne en clair et une ligne protégée (téléphone chiffré AES-256, mot de passe bcrypt coût 12).</p>
+  </section>
+
+  <section class="card">
+    <h2>2. Ce que voit un pirate qui copie la base</h2>
+    <div class="grid">
+      <div class="card bad" style="margin:0">
+        <span class="tag r">NON PROTÉGÉE</span> <b>clients_clair</b>
+        <table><tr><th>id</th><th>nom</th><th>téléphone</th><th>mot de passe</th></tr>
+        {% for r in clair %}<tr><td>{{ r[0] }}</td><td>{{ r[1] }}</td><td>{{ r[2] }}</td><td>{{ r[3] }}</td></tr>{% endfor %}</table>
+        <p class="note">Tout est lisible : numéros et mots de passe réutilisables ailleurs.</p>
+      </div>
+      <div class="card good" style="margin:0">
+        <span class="tag g">PROTÉGÉE</span> <b>clients_secure</b>
+        <table><tr><th>id</th><th>nom</th><th>téléphone (chiffré)</th><th>mot de passe (bcrypt)</th></tr>
+        {% for r in secure %}<tr><td>{{ r[0] }}</td><td>{{ r[1] }}</td><td class="mono">{{ r[2] }}</td><td class="mono">{{ r[3] }}</td></tr>{% endfor %}</table>
+        <p class="note">Octets illisibles et empreintes bcrypt : inutilisables sans la clé.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card good">
+    <h2>3. Ce que voit l'application autorisée (clé hors base)</h2>
+    <table><tr><th>id</th><th>nom</th><th>téléphone déchiffré</th></tr>
+    {% for r in dechiffre %}<tr><td>{{ r[0] }}</td><td>{{ r[1] }}</td><td>{{ r[2] }}</td></tr>{% endfor %}</table>
+    <p class="note">La clé est lue dans une variable d'environnement du serveur, jamais stockée dans PostgreSQL.</p>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>4. Tester une connexion (bcrypt)</h2>
+      <form method="post" action="{{ url_for('login') }}">
+        <label>Nom<input name="nom" required placeholder="Awa"></label>
+        <label>Mot de passe<input name="mot_de_passe" required placeholder="Secret2026"></label>
+        <button>Vérifier</button>
+      </form>
+      <p class="note">Essayez le bon puis un mauvais mot de passe. La vérification recalcule l'empreinte avec le sel stocké ; le mot de passe n'est jamais « déchiffré ».</p>
+    </section>
+    <section class="card">
+      <h2>5. Chercher par téléphone (index aveugle)</h2>
+      <form method="post" action="{{ url_for('search') }}">
+        <label>Téléphone exact<input name="telephone" required placeholder="+22670000002"></label>
+        <button>Chercher</button>
+      </form>
+      <p class="note">La colonne est chiffrée, mais un HMAC permet de retrouver une ligne par égalité exacte.</p>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>6. Pourquoi bcrypt est lent (volontairement)</h2>
+      <form method="post" action="{{ url_for('bench') }}"><button>Mesurer sur ce serveur</button></form>
+      {% if bench %}<p class="mono" style="margin-top:10px">{{ bench }}</p>{% endif %}
+      <p class="note">Un hachage rapide aide l'attaquant qui teste des millions de mots de passe ; un hachage lent le freine.</p>
+    </section>
+    <section class="card">
+      <h2>7. Connexion app → base</h2>
+      <table>
+        <tr><th>PostgreSQL</th><td>{{ version }}</td></tr>
+        <tr><th>Connexion chiffrée (SSL)</th><td>{% if ssl and ssl[0] %}oui · {{ ssl[1] }} · {{ ssl[2] }} · {{ ssl[3] }} bits{% else %}non (connexion sans SSL){% endif %}</td></tr>
+        <tr><th>password_encryption</th><td>{{ enc }}</td></tr>
+      </table>
+      <p class="note">Valeurs lues en direct via <code>pg_stat_ssl</code> et <code>SHOW</code>.</p>
+    </section>
+  </div>
+
+  <form method="post" action="{{ url_for('reset') }}"><button class="ghost">Réinitialiser les données de démo</button></form>
+</main>
+</body>
+</html>

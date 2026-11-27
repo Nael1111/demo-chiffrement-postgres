@@ -1,0 +1,23 @@
+databases:
+  - name: demo-chiffrement-db
+    plan: free
+    databaseName: demo
+    user: demo
+
+services:
+  - type: web
+    name: demo-chiffrement
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    healthCheckPath: /
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: demo-chiffrement-db
+          property: connectionString
+      - key: DEMO_KEY
+        generateValue: true
+      - key: HMAC_KEY
+        generateValue: true
