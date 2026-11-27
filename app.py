@@ -8,7 +8,7 @@ import os
 import time
 
 import psycopg
-from flask import Flask, redirect, render_template, request, url_for
+from flask import Flask, jsonify, redirect, render_template, request, url_for
 
 app = Flask(__name__)
 
@@ -125,6 +125,115 @@ def reset():
         for nom, tel, mdp in [("Awa", "+22670000001", "Secret2026"), ("Issa", "+22670000002", "Azerty123")]:
             insert_client(c, nom, tel, mdp)
     return redirect(url_for("index", msg="Données de démonstration réinitialisées."))
+
+
+# ---------------------------------------------------------------------------
+# Atelier SQL : chaque étape montre la requête exécutée et son résultat.
+# Les requêtes sont fixes (valeurs passées en paramètres) : pas de SQL libre.
+# ---------------------------------------------------------------------------
+def lit(v):
+    """Littéral SQL pour l'affichage uniquement (l'exécution utilise des paramètres)."""
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def clip(v, n=200):
+    v = "" if v is None else str(v)
+    return v if len(v) <= n else v[:n] + "…"
+
+
+@app.get("/lab")
+def lab():
+    return render_template("lab.html")
+
+
+@app.post("/api/lab/<step>")
+def lab_step(step):
+    d = request.get_json(silent=True) or {}
+    g = lambda k, default="": str(d.get(k, default))[:200]
+    out = {"sql": "", "rows": []}
+    with db() as c:
+        if step == "hash":
+            a, b = g("a", "Bonjour"), g("b", "bonjour")
+            out["sql"] = "\n".join([
+                f"SELECT encode(digest({lit(a)}, 'sha256'), 'hex');",
+                f"SELECT encode(digest({lit(b)}, 'sha256'), 'hex');"])
+            for t in (a, b):
+                out["rows"].append((f"SHA-256({t!r})", c.execute("SELECT encode(digest(%s::text,'sha256'),'hex')", (t,)).fetchone()[0]))
+            same = sum(x == y for x, y in zip(out["rows"][0][1], out["rows"][1][1]))
+            out["note"] = f"Seule différence entre les deux textes : leur contenu. Caractères hexadécimaux identiques aux mêmes positions : {same} sur 64 (le hasard donnerait environ 4)."
+        elif step == "bcrypt":
+            p = g("password", "MonSecret123")
+            out["sql"] = "\n".join([
+                f"SELECT crypt({lit(p)}, gen_salt('bf', 12));   -- exécuté 2 fois",
+                "-- vérification : on recalcule avec le sel contenu dans l'empreinte stockée",
+                f"SELECT empreinte = crypt({lit(p)}, empreinte);",
+                "SELECT empreinte = crypt('mauvais', empreinte);"])
+            h1 = c.execute("SELECT crypt(%s::text, gen_salt('bf', 12))", (p,)).fetchone()[0]
+            h2 = c.execute("SELECT crypt(%s::text, gen_salt('bf', 12))", (p,)).fetchone()[0]
+            ok = c.execute("SELECT %s::text = crypt(%s::text, %s::text)", (h1, p, h1)).fetchone()[0]
+            ko = c.execute("SELECT %s::text = crypt('mauvais', %s::text)", (h1, h1)).fetchone()[0]
+            out["rows"] = [("Empreinte n°1", h1), ("Empreinte n°2 (même mot de passe)", h2),
+                           ("Vérification, bon mot de passe", str(ok)), ("Vérification, mauvais mot de passe", str(ko))]
+            out["note"] = "Deux empreintes différentes pour le même mot de passe : c'est le sel (22 caractères après $2a$12$). Le mot de passe n'est jamais déchiffré, on compare."
+        elif step == "encrypt":
+            t, k, kf = g("texte", "+22670123456"), g("cle", "ma_cle_secrete"), g("cle_fausse", "mauvaise_cle")
+            out["sql"] = "\n".join([
+                "CREATE EXTENSION IF NOT EXISTS pgcrypto;",
+                f"SELECT pgp_sym_encrypt({lit(t)}, {lit(k)}, 'cipher-algo=aes256');   -- chiffrer",
+                "SELECT pgp_sym_decrypt(donnee_chiffree, " + lit(k) + ");           -- déchiffrer, bonne clé",
+                "SELECT pgp_sym_decrypt(donnee_chiffree, " + lit(kf) + ");          -- déchiffrer, mauvaise clé"])
+            enc = c.execute("SELECT pgp_sym_encrypt(%s::text, %s::text, 'cipher-algo=aes256')", (t, k)).fetchone()[0]
+            out["rows"].append(("Texte clair", t))
+            out["rows"].append(("Chiffré (octets, en hexadécimal)", clip(bytes(enc).hex(), 160)))
+            out["rows"].append(("Déchiffré avec la bonne clé", c.execute("SELECT pgp_sym_decrypt(%s::bytea, %s::text)", (enc, k)).fetchone()[0]))
+            try:
+                c.execute("SELECT pgp_sym_decrypt(%s::bytea, %s::text)", (enc, kf)).fetchone()
+                out["rows"].append(("Déchiffré avec la mauvaise clé", "(a réussi : clés identiques ?)"))
+            except psycopg.Error as e:
+                out["rows"].append(("Déchiffré avec la mauvaise clé", "ERREUR : " + str(e).splitlines()[0]))
+            out["note"] = "Chiffrer deux fois la même valeur donne deux résultats différents (sel et clé de session aléatoires). Sans la bonne clé, PostgreSQL refuse de déchiffrer."
+        elif step == "column":
+            t, k = g("texte", "+22670000009"), g("cle", "ma_cle_secrete")
+            out["sql"] = "\n".join([
+                "CREATE TABLE IF NOT EXISTS lab_notes (id serial PRIMARY KEY, note bytea);",
+                f"INSERT INTO lab_notes (note) VALUES (pgp_sym_encrypt({lit(t)}, {lit(k)}, 'cipher-algo=aes256'));",
+                "SELECT id, left(encode(note,'hex'), 40) FROM lab_notes;              -- ce que voit un voleur",
+                f"SELECT id, pgp_sym_decrypt(note, {lit(k)}) FROM lab_notes;           -- ce que voit l'application"])
+            c.execute("CREATE TABLE IF NOT EXISTS lab_notes (id serial PRIMARY KEY, note bytea)")
+            c.execute("INSERT INTO lab_notes (note) VALUES (pgp_sym_encrypt(%s::text, %s::text, 'cipher-algo=aes256'))", (t, k))
+            c.execute("DELETE FROM lab_notes WHERE id NOT IN (SELECT id FROM lab_notes ORDER BY id DESC LIMIT 5)")
+            raw = c.execute("SELECT id, left(encode(note,'hex'), 40) || '…' FROM lab_notes ORDER BY id").fetchall()
+            for i, h in raw:
+                out["rows"].append((f"Ligne {i} : vue du voleur", h))
+            try:
+                dec = c.execute("SELECT id, pgp_sym_decrypt(note, %s::text) FROM lab_notes ORDER BY id", (k,)).fetchall()
+                for i, v in dec:
+                    out["rows"].append((f"Ligne {i} : avec la clé", v))
+            except psycopg.Error:
+                out["rows"].append(("Avec cette clé", "ERREUR : certaines lignes ont été chiffrées avec une autre clé"))
+            out["note"] = "Les 5 dernières lignes sont conservées. Essayez une autre clé pour voir qu'elle ne peut pas lire les lignes chiffrées avec la première."
+        elif step == "hmac":
+            t, k = g("texte", "+22670000002"), g("cle", "cle_index")
+            out["sql"] = f"SELECT encode(hmac({lit(t)}, {lit(k)}, 'sha256'), 'hex');"
+            out["rows"].append(("HMAC-SHA-256", c.execute("SELECT encode(hmac(%s::text, %s::text, 'sha256'),'hex')", (t, k)).fetchone()[0]))
+            out["rows"].append(("Même texte, autre clé", c.execute("SELECT encode(hmac(%s::text, 'autre_cle', 'sha256'),'hex')", (t,)).fetchone()[0]))
+            out["note"] = "Un HMAC dépend de la clé : stocké à côté d'une colonne chiffrée, il permet de chercher par égalité exacte sans déchiffrer (index aveugle)."
+        elif step == "config":
+            out["sql"] = "\n".join([
+                "SHOW server_version;", "SHOW password_encryption;", "SHOW ssl;",
+                "SELECT ssl, version, cipher, bits FROM pg_stat_ssl WHERE pid = pg_backend_pid();",
+                "SELECT extname, extversion FROM pg_extension WHERE extname = 'pgcrypto';"])
+            out["rows"].append(("server_version", c.execute("SHOW server_version").fetchone()[0]))
+            out["rows"].append(("password_encryption", c.execute("SHOW password_encryption").fetchone()[0]))
+            out["rows"].append(("ssl (serveur)", c.execute("SHOW ssl").fetchone()[0]))
+            s = c.execute("SELECT ssl, version, cipher, bits FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone()
+            out["rows"].append(("Cette connexion chiffrée ?", ("oui · %s · %s · %s bits" % (s[1], s[2], s[3])) if s and s[0] else "non"))
+            e = c.execute("SELECT extversion FROM pg_extension WHERE extname='pgcrypto'").fetchone()
+            out["rows"].append(("pgcrypto", e[0] if e else "non installée"))
+            out["note"] = "Valeurs lues en direct sur le serveur PostgreSQL qui héberge cette démo."
+        else:
+            return jsonify(error="étape inconnue"), 404
+    return jsonify(out)
 
 
 if __name__ == "__main__":

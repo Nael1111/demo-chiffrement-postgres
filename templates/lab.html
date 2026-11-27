@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atelier SQL : chiffrer dans PostgreSQL</title>
+<style>
+  :root { --bg:#f6f8fa; --card:#fff; --ink:#1b2733; --mut:#5b6b7b; --blue:#336791; --green:#15803d; --line:#d9e2ec; --code:#0f1720; --codeink:#d6e4f0; --kw:#7cc4ff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1720; --card:#17212c; --ink:#e6edf3; --mut:#9fb0c0; --blue:#6aa6d8; --green:#4ade80; --line:#2a3947; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 24px; margin: 8px 0 2px; color: var(--blue); }
+  h2 { font-size: 17px; margin: 0 0 4px; }
+  .sub, .note { color: var(--mut); }
+  .note { font-size: 13px; margin: 8px 0 0; }
+  a { color: var(--blue); }
+  .card { background: var(--card); border:1px solid var(--line); border-radius: 10px; padding: 16px; margin: 14px 0; }
+  .num { display:inline-block; width: 26px; height: 26px; line-height: 26px; text-align:center; border-radius: 50%; background: var(--blue); color:#fff; font-weight:700; margin-right: 8px; font-size: 14px; }
+  form { display:flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 10px 0; }
+  label { display:flex; flex-direction: column; font-size: 12px; color: var(--mut); gap: 2px; flex: 1 1 160px; }
+  input { padding: 7px 9px; border:1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font-size: 14px; }
+  button { padding: 8px 16px; border:0; border-radius: 6px; background: var(--blue); color:#fff; font-weight:600; cursor:pointer; font-size: 14px; }
+  pre { background: var(--code); color: var(--codeink); padding: 10px 12px; border-radius: 8px; overflow-x: auto; font: 12.5px/1.55 ui-monospace, Menlo, Consolas, monospace; margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
+  .lbl { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--mut); margin-top: 8px; }
+  table { width:100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align:left; padding: 6px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  th { width: 34%; color: var(--mut); font-weight: 600; }
+  td { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--green); }
+  .err td { color: #f97066; }
+  .out { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Retour à la démo comparative</a></p>
+  <h1>Atelier SQL : comment chiffrer et hacher dans PostgreSQL</h1>
+  <p class="sub">Chaque étape affiche la <b>commande SQL exécutée</b> sur le serveur PostgreSQL de cette démo et son <b>résultat réel</b>. Modifiez les valeurs et relancez. Aucune donnée réelle, la page est publique.</p>
+
+  <section class="card" data-step="config">
+    <h2><span class="num">0</span>Préparer : l'extension pgcrypto et l'état du serveur</h2>
+    <p class="note">pgcrypto fournit les fonctions de hachage et de chiffrement. Elle s'active avec <code>CREATE EXTENSION pgcrypto;</code>.</p>
+    <form><button>Exécuter</button></form>
+    <div class="out"></div>
+  </section>
+
+  <section class="card" data-step="hash">
+    <h2><span class="num">1</span>Hacher : une empreinte à sens unique (SHA-256)</h2>
+    <form>
+      <label>Texte A<input name="a" value="Bonjour"></label>
+      <label>Texte B<input name="b" value="bonjour"></label>
+      <button>Exécuter</button>
+    </form>
+    <div class="out"></div>
+  </section>
+
+  <section class="card" data-step="bcrypt">
+    <h2><span class="num">2</span>Hacher un mot de passe : bcrypt avec sel</h2>
+    <form>
+      <label>Mot de passe<input name="password" value="MonSecret123"></label>
+      <button>Exécuter</button>
+    </form>
+    <div class="out"></div>
+  </section>
+
+  <section class="card" data-step="encrypt">
+    <h2><span class="num">3</span>Chiffrer et déchiffrer une valeur (PGP, AES-256)</h2>
+    <form>
+      <label>Valeur à chiffrer<input name="texte" value="+22670123456"></label>
+      <label>Clé secrète<input name="cle" value="ma_cle_secrete"></label>
+      <label>Mauvaise clé (test)<input name="cle_fausse" value="mauvaise_cle"></label>
+      <button>Exécuter</button>
+    </form>
+    <div class="out"></div>
+  </section>
+
+  <section class="card" data-step="column">
+    <h2><span class="num">4</span>Chiffrer une colonne d'une vraie table</h2>
+    <form>
+      <label>Valeur à stocker<input name="texte" value="+22670000009"></label>
+      <label>Clé secrète<input name="cle" value="ma_cle_secrete"></label>
+      <button>Insérer et lire</button>
+    </form>
+    <div class="out"></div>
+  </section>
+
+  <section class="card" data-step="hmac">
+    <h2><span class="num">5</span>Retrouver une ligne chiffrée : le HMAC (index aveugle)</h2>
+    <form>
+      <label>Valeur<input name="texte" value="+22670000002"></label>
+      <label>Clé HMAC<input name="cle" value="cle_index"></label>
+      <button>Exécuter</button>
+    </form>
+    <div class="out"></div>
+  </section>
+
+  <p class="note">En production : la clé ne doit jamais être écrite dans la requête ni dans le code (elle apparaîtrait dans les journaux). Ici elle est saisie à l'écran uniquement pour montrer son rôle.</p>
+</main>
+<script>
+document.querySelectorAll("section[data-step]").forEach(sec => {
+  const form = sec.querySelector("form"), out = sec.querySelector(".out");
+  form.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const body = {};
+    new FormData(form).forEach((v, k) => body[k] = v);
+    out.style.display = "block"; out.textContent = "Exécution…";
+    try {
+      const r = await fetch("/api/lab/" + sec.dataset.step, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+      const d = await r.json();
+      out.innerHTML = "";
+      const l1 = document.createElement("div"); l1.className = "lbl"; l1.textContent = "Commande SQL exécutée";
+      const pre = document.createElement("pre"); pre.textContent = d.sql;
+      const l2 = document.createElement("div"); l2.className = "lbl"; l2.textContent = "Résultat réel";
+      const t = document.createElement("table");
+      d.rows.forEach(([k, v]) => {
+        const tr = document.createElement("tr"); if (String(v).startsWith("ERREUR")) tr.className = "err";
+        const th = document.createElement("th"); th.textContent = k;
+        const td = document.createElement("td"); td.textContent = v;
+        tr.append(th, td); t.append(tr);
+      });
+      out.append(l1, pre, l2, t);
+      if (d.note) { const n = document.createElement("p"); n.className = "note"; n.textContent = d.note; out.append(n); }
+    } catch (e) { out.textContent = "Erreur : " + e; }
+  });
+});
+</script>
+</body>
+</html>
