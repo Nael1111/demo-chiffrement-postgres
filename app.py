@@ -18,7 +18,7 @@ HMAC_KEY = os.environ.get("HMAC_KEY", "cle-index-a-changer")        # clé de l'
 
 
 def db():
-    return psycopg.connect(DATABASE_URL, autocommit=True)
+    return psycopg.connect(DATABASE_URL, autocommit=True, application_name="demo-web")
 
 
 def init_db():
@@ -234,6 +234,136 @@ def lab_step(step):
         else:
             return jsonify(error="étape inconnue"), 404
     return jsonify(out)
+
+
+# ---------------------------------------------------------------------------
+# Tableau de bord en direct (/live) : tables + connexions TLS, rafraîchi par JS
+# ---------------------------------------------------------------------------
+def _cell(v):
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        b = bytes(v)
+        return {"k": "enc", "v": b.hex()[:36] + "…", "raw": b}
+    return {"k": "txt", "v": "" if v is None else str(v)}
+
+
+def table_view(c, name):
+    """Vue « voleur » (brute) et vue « application » (déchiffrée avec DEMO_KEY) d'une table fixe."""
+    if not c.execute("SELECT to_regclass(%s)", (name,)).fetchone()[0]:
+        return {"exists": False, "name": name}
+    cur = c.execute(f"SELECT * FROM {name} ORDER BY 1")      # `name` est une constante du code
+    cols = [d.name for d in cur.description]
+    thief, app_view = [], []
+    for row in cur.fetchall():
+        tr, ar = [], []
+        for col, v in zip(cols, row):
+            x = _cell(v)
+            tr.append({"k": x["k"], "v": x["v"]})
+            if x["k"] == "enc" and col.endswith("_idx"):
+                ar.append({"k": "txt", "v": "(index HMAC)"})
+            elif x["k"] == "enc":
+                try:
+                    dec = c.execute("SELECT pgp_sym_decrypt(%s::bytea, %s::text)", (x["raw"], DEMO_KEY)).fetchone()[0]
+                    ar.append({"k": "dec", "v": dec})
+                except psycopg.Error:
+                    ar.append({"k": "bad", "v": "illisible (mauvaise clé)"})
+            else:
+                ar.append({"k": "txt", "v": x["v"]})
+        thief.append(tr)
+        app_view.append(ar)
+    return {"exists": True, "name": name, "cols": cols, "thief": thief, "app": app_view}
+
+
+@app.get("/live")
+def live():
+    return render_template("live.html")
+
+
+@app.get("/api/live")
+def api_live():
+    with db() as c:
+        conns = c.execute(
+            """SELECT a.pid, coalesce(nullif(a.application_name,''),'-') AS app, coalesce(a.client_addr::text,'socket') AS addr,
+                      a.state, coalesce(s.ssl, false), coalesce(s.version,''), coalesce(s.cipher,''), coalesce(s.bits,0),
+                      left(coalesce(a.query,''), 220), a.pid = pg_backend_pid() AS me,
+                      to_char(a.backend_start, 'HH24:MI:SS')
+               FROM pg_stat_activity a LEFT JOIN pg_stat_ssl s ON s.pid = a.pid
+               WHERE a.datname = current_database() AND a.backend_type = 'client backend'
+               ORDER BY a.backend_start""").fetchall()
+        data = {
+            "live": table_view(c, "clients_live"),
+            "clair": table_view(c, "clients_clair"),
+            "secure": table_view(c, "clients_secure"),
+            "conns": [dict(pid=r[0], app=r[1], addr=r[2], state=r[3], ssl=r[4], version=r[5], cipher=r[6], bits=r[7],
+                           query=r[8], me=r[9], since=r[10]) for r in conns],
+            "time": time.strftime("%H:%M:%S"),
+        }
+    return jsonify(data)
+
+
+# ---------------------------------------------------------------------------
+# Console de présentation (/presentation) : étapes dans une liste déroulante
+# ---------------------------------------------------------------------------
+STEPS = [
+    {"id": "prep", "badge": "0", "titre": "Avant de commencer", "duree": "5 min avant",
+     "dire": None,
+     "cmds": [("PowerShell : la clé est lue dans l'environnement, elle ne sera jamais tapée à l'écran",
+               '$env:DEMO_KEY = "cle_demo_2026"\nrender psql dpg-dc4m5jbl550s739scqdg-a'),
+              ("Si la table d'une répétition précédente existe, la supprimer", "DROP TABLE IF EXISTS clients_live;")],
+     "attendu": "Invite psql : demo_mx93=>\nNe montre jamais l'URL de connexion complète (elle contient le mot de passe).",
+     "notes": ["Mets PowerShell en gros caractères, à gauche. La page /live s'affiche à droite.",
+               "Wireshark ouvert sur ta carte Wi-Fi ou Ethernet, capture non lancée.",
+               "Ouvre la page /live quelques minutes avant : le service gratuit s'endort et met ~1 min à se réveiller."]},
+    {"id": "intro", "badge": "i", "titre": "Introduction", "duree": "1 min",
+     "dire": "Une base de données contient des téléphones, des mots de passe. Si elle fuit, que voit le voleur ? Je vous montre trois protections dans PostgreSQL : le chiffrement du réseau (TLS), le hachage, et le chiffrement des données. Tout sur une vraie base hébergée sur Render.",
+     "cmds": [], "attendu": "Page /live : les deux tables de référence (non protégée à gauche, protégée à droite).", "notes": []},
+    {"id": "tls", "badge": "1", "titre": "Étape 1 : la connexion est chiffrée (TLS)", "duree": "3 min",
+     "dire": "Ma connexion à la base passe par TLS. Je le prouve côté serveur, puis côté réseau avec Wireshark : même quelqu'un qui écoute le réseau ne voit pas ma requête.",
+     "cmds": [("Contexte de connexion", "\\conninfo"),
+              ("Ce que le serveur dit de cette connexion", "SELECT ssl, version, cipher, bits FROM pg_stat_ssl WHERE pid = pg_backend_pid();"),
+              ("Démarre la capture Wireshark, puis tape cette requête", "SELECT 'MonNumero+22670123456';")],
+     "attendu": "SSL connection (protocol: TLSv1.3, cipher: TLS_AES_128_GCM_SHA256, …)\n ssl | version | cipher                 | bits\n t   | TLSv1.3 | TLS_AES_128_GCM_SHA256 | 128\n\nSur la page /live, panneau « Réseau et TLS » : ta connexion « psql » avec ssl = oui.\nWireshark (filtre « tls ») : paquets « Application Data » illisibles. Edit → Find Packet → String : 22670123456 → introuvable.",
+     "notes": ["Capture : dans PowerShell `nslookup <hôte de ta base Render>` pour l'adresse IP, puis dans Wireshark filtre de capture `host <IP>`.",
+              "Arrête la capture après la requête, applique le filtre d'affichage `tls`, puis Edit → Find Packet → String avec la valeur 22670123456.",
+              "Alternative rapide sans Wireshark : `openssl s_client -starttls postgres -connect <hôte>:5432` (certificat, version TLS, chiffrement).",
+              "La page ne peut pas capturer ton réseau : la capture se montre dans la fenêtre Wireshark."]},
+    {"id": "hash", "badge": "2", "titre": "Étape 2 : hacher", "duree": "2 min",
+     "dire": "Un hachage est à sens unique : on ne le déchiffre pas, on compare. Un seul caractère change et tout l'empreinte change. Avec bcrypt, le même mot de passe donne deux résultats différents grâce au sel.",
+     "cmds": [("Effet avalanche", "SELECT encode(digest('Bonjour','sha256'),'hex');\nSELECT encode(digest('bonjour','sha256'),'hex');"),
+              ("bcrypt : exécute la commande deux fois", "SELECT crypt('MonSecret123', gen_salt('bf'));"),
+              ("Un hachage lent, volontairement", "\\timing on\nSELECT crypt('x', gen_salt('bf', 12));\n\\timing off")],
+     "attendu": "9172e8eec99f144f72eca9a568759580edadb2cfd154857f07e657569493bc44\n2cb4b1431b84ec15d35ed83bb927e27e8967d75f4bcd9cc4b25c8d879ae23e18\n\n$2a$06$… (deux valeurs différentes : le sel est aléatoire)\nTime : environ 200 ms pour le coût 12 (varie selon le serveur)",
+     "notes": []},
+    {"id": "chiffrer", "badge": "3", "titre": "Étape 3 : chiffrer une colonne", "duree": "3 min",
+     "dire": "Voilà une table de clients avec des téléphones en clair : c'est ce que verrait un voleur. Maintenant je chiffre la colonne avec pgcrypto, et regardez la page à droite.",
+     "cmds": [("La clé vient de la variable d'environnement", "\\getenv cle DEMO_KEY"),
+              ("Table en clair", "DROP TABLE IF EXISTS clients_live;\nCREATE TABLE clients_live (id serial PRIMARY KEY, nom text, tel text);\nINSERT INTO clients_live (nom, tel) VALUES ('Awa','+22670000001'), ('Issa','+22670000002');\nSELECT * FROM clients_live;"),
+              ("On chiffre", "ALTER TABLE clients_live ADD COLUMN tel_chiffre bytea;\nUPDATE clients_live SET tel_chiffre = pgp_sym_encrypt(tel, :'cle', 'cipher-algo=aes256');"),
+              ("On supprime le clair, on regarde ce que voit un voleur", "ALTER TABLE clients_live DROP COLUMN tel;\nSELECT id, nom, left(encode(tel_chiffre,'hex'),32) AS vu_par_le_voleur FROM clients_live;")],
+     "attendu": "Avant : 1 | Awa | +22670000001  (lisible)\nAprès : 1 | Awa | c30d04090302…  (octets illisibles)\n\nSur /live : « clients_live » passe de lisible à octets (colonne de gauche) ; à droite, la vue application déchiffre avec la clé.",
+     "notes": ["La page se rafraîchit toute seule toutes les 2 secondes : laisse-lui un instant."]},
+    {"id": "dechiffrer", "badge": "4", "titre": "Étape 4 : déchiffrer", "duree": "2 min",
+     "dire": "Avec la bonne clé, le numéro revient. Avec une mauvaise clé, PostgreSQL refuse. La clé est le seul secret : elle ne doit rester ni dans la base ni dans le code.",
+     "cmds": [("Bonne clé", "SELECT nom, pgp_sym_decrypt(tel_chiffre, :'cle') AS telephone FROM clients_live;"),
+              ("Mauvaise clé", "SELECT nom, pgp_sym_decrypt(tel_chiffre, 'mauvaise_cle') FROM clients_live;")],
+     "attendu": "Awa  | +22670000001\nIssa | +22670000002\n\nERROR:  Wrong key or corrupt data\n\nSur /live, panneau « Ce que le serveur voit » : ta requête avec la clé écrite en clair. Avec pgcrypto, le serveur voit la clé.",
+     "notes": []},
+    {"id": "fin", "badge": "✔", "titre": "Conclusion", "duree": "1 min",
+     "dire": "TLS protège le réseau, le hachage protège les mots de passe, le chiffrement protège les données. Limites : avec pgcrypto le serveur voit la clé, donc le mieux est de chiffrer côté application ; et le chiffrement transparent des fichiers (TDE) n'est pas intégré à PostgreSQL de base.",
+     "cmds": [("Nettoyer après la présentation", "DROP TABLE IF EXISTS clients_live;")],
+     "attendu": "Page /live : la table clients_live disparaît.", "notes": []},
+]
+
+
+@app.get("/presentation")
+def presentation():
+    return render_template("presentation.html", steps=STEPS)
+
+
+@app.get("/demo.sql")
+def demo_sql():
+    path = os.path.join(os.path.dirname(__file__), "demo.sql")
+    with open(path, encoding="utf-8") as f:
+        return app.response_class(f.read(), mimetype="text/plain; charset=utf-8")
 
 
 if __name__ == "__main__":

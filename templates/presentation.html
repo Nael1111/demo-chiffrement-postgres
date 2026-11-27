@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console de présentation</title>
+<style>
+  :root { --bg:#f6f8fa; --card:#fff; --ink:#1b2733; --mut:#5b6b7b; --blue:#336791; --green:#15803d; --line:#d9e2ec; --code:#0f1720; --codeink:#d6e4f0; --fs: 15px; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0b1219; --card:#131d27; --ink:#e6edf3; --mut:#9fb0c0; --blue:#6aa6d8; --green:#4ade80; --line:#2a3947; } }
+  body.big { --fs: 20px; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:var(--fs)/1.5 system-ui, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px 16px 60px; }
+  h1 { font-size: 1.5em; margin: 6px 0 2px; color: var(--blue); }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin: 10px 0; }
+  .bar a, .bar button { font-size: .8em; color: var(--blue); }
+  button { padding: 6px 12px; border:1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); cursor:pointer; font: inherit; font-size: .8em; }
+  button.primary { background: var(--blue); color:#fff; border:0; }
+  .prog { height: 6px; background: var(--line); border-radius: 99px; overflow:hidden; flex: 1 1 120px; }
+  .prog i { display:block; height:100%; width:0; background: var(--green); transition: width .3s; }
+  details { background: var(--card); border:1px solid var(--line); border-radius: 10px; margin: 10px 0; }
+  details[open] { border-color: var(--blue); }
+  summary { cursor:pointer; padding: 12px 14px; font-weight: 700; display:flex; gap:10px; align-items:center; list-style:none; }
+  summary::-webkit-details-marker { display:none; }
+  summary .n { background: var(--blue); color:#fff; width: 1.7em; height: 1.7em; line-height:1.7em; text-align:center; border-radius:50%; font-size:.85em; flex: none; }
+  summary .d { margin-left:auto; font-weight: 400; color: var(--mut); font-size: .8em; white-space: nowrap; }
+  details.done summary .n { background: var(--green); }
+  .body { padding: 0 14px 14px; }
+  .lbl { font-size: .72em; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--mut); margin: 12px 0 4px; }
+  .say { border-left: 4px solid var(--blue); padding: 4px 10px; font-style: italic; }
+  pre { background: var(--code); color: var(--codeink); padding: 10px 12px; border-radius: 8px; margin: 4px 0; overflow-x:auto; font: .8em/1.55 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  .cmd { margin: 8px 0; } .cmd .t { font-size: .85em; color: var(--mut); display:flex; justify-content: space-between; align-items:center; gap:8px; }
+  pre.out { background: #0f2a1d; color: #b7f7cf; }
+  ul { margin: 4px 0; padding-left: 20px; color: var(--mut); font-size: .9em; }
+  .row { display:flex; gap:8px; margin-top: 12px; align-items:center; }
+  label.chk { font-size:.85em; color: var(--mut); display:flex; gap:6px; align-items:center; cursor:pointer; }
+  .hint { color: var(--mut); font-size: .8em; margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Console de présentation</h1>
+  <div class="bar">
+    <a href="/live" target="_blank">Ouvrir la page en direct</a>
+    <a href="/demo.sql" target="_blank">demo.sql</a>
+    <button id="big">Gros caractères</button>
+    <div class="prog"><i id="prog"></i></div>
+    <span class="mut" id="count" style="font-size:.8em"></span>
+  </div>
+
+  {% for s in steps %}
+  <details data-id="{{ s.id }}"{% if loop.first %} open{% endif %}>
+    <summary><span class="n">{{ s.badge }}</span><span>{{ s.titre }}</span><span class="d">{{ s.duree }}</span></summary>
+    <div class="body">
+      {% if s.dire %}<div class="lbl">À dire</div><div class="say">{{ s.dire }}</div>{% endif %}
+      {% if s.cmds %}<div class="lbl">À taper (PowerShell / psql)</div>
+        {% for titre, code in s.cmds %}
+        <div class="cmd"><div class="t"><span>{{ titre }}</span><button type="button" class="cp">Copier</button></div><pre class="c">{{ code }}</pre></div>
+        {% endfor %}
+      {% endif %}
+      <div class="lbl">Résultat attendu</div><pre class="out">{{ s.attendu }}</pre>
+      {% if s.notes %}<ul>{% for n in s.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+      <div class="row">
+        <label class="chk"><input type="checkbox" class="done"> Étape faite</label>
+        <button type="button" class="primary next" style="margin-left:auto">Étape suivante →</button>
+      </div>
+    </div>
+  </details>
+  {% endfor %}
+
+  <p class="hint">Plan B : si la connexion échoue, lis le « résultat attendu » de chaque étape. Clavier : → étape suivante, ← précédente. Les valeurs aléatoires (sels, octets chiffrés) changent à chaque exécution.</p>
+</main>
+<script>
+const ds = [...document.querySelectorAll('details')];
+const store = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k,v){ try { localStorage.setItem(k,v); } catch(e){} } };
+function refresh() {
+  const n = ds.filter(d => d.classList.contains('done')).length;
+  document.getElementById('prog').style.width = (100 * n / ds.length) + '%';
+  document.getElementById('count').textContent = n + ' / ' + ds.length;
+}
+ds.forEach((d, i) => {
+  const id = 'done-' + d.dataset.id, cb = d.querySelector('.done');
+  if (store.get(id) === '1') { cb.checked = true; d.classList.add('done'); }
+  cb.addEventListener('change', () => { d.classList.toggle('done', cb.checked); store.set(id, cb.checked ? '1' : '0'); refresh(); });
+  d.addEventListener('toggle', () => { if (d.open) ds.forEach(o => { if (o !== d) o.open = false; }); });
+  d.querySelector('.next').addEventListener('click', () => { cb.checked = true; cb.dispatchEvent(new Event('change')); go(i + 1); });
+});
+function go(i) { if (ds[i]) { ds[i].open = true; ds[i].scrollIntoView({behavior: 'smooth', block: 'start'}); } }
+function cur() { return ds.findIndex(d => d.open); }
+document.addEventListener('keydown', e => { if (e.key === 'ArrowRight') go(cur() + 1); if (e.key === 'ArrowLeft') go(Math.max(0, cur() - 1)); });
+document.querySelectorAll('.cp').forEach(b => b.addEventListener('click', async () => {
+  const txt = b.closest('.cmd').querySelector('pre.c').textContent;
+  try { await navigator.clipboard.writeText(txt); b.textContent = 'Copié ✓'; } catch (e) { b.textContent = 'Sélectionne et copie'; }
+  setTimeout(() => b.textContent = 'Copier', 1500);
+}));
+document.getElementById('big').addEventListener('click', () => { document.body.classList.toggle('big'); store.set('big', document.body.classList.contains('big') ? '1' : '0'); });
+if (store.get('big') === '1') document.body.classList.add('big');
+refresh();
+</script>
+</body>
+</html>

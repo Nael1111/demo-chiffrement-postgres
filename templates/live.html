@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>En direct : chiffrement dans PostgreSQL</title>
+<style>
+  :root { --bg:#f6f8fa; --card:#fff; --ink:#1b2733; --mut:#5b6b7b; --blue:#336791; --red:#b42318; --green:#15803d; --amber:#b45309; --line:#d9e2ec; --code:#0f1720; --codeink:#d6e4f0; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0b1219; --card:#131d27; --ink:#e6edf3; --mut:#9fb0c0; --blue:#6aa6d8; --red:#f97066; --green:#4ade80; --amber:#fbbf24; --line:#2a3947; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1280px; margin: 0 auto; padding: 14px 16px 50px; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:space-between; }
+  h1 { font-size: 22px; margin: 6px 0; color: var(--blue); }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  nav a { color: var(--blue); margin-right: 12px; font-size: 13px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--green); margin-right:6px; animation: pulse 1.6s infinite; }
+  .dot.off { background: var(--red); animation:none; }
+  @keyframes pulse { 50% { opacity:.25; } }
+  .mut { color: var(--mut); font-size: 12px; }
+  .card { background: var(--card); border:1px solid var(--line); border-radius: 10px; padding: 14px; margin: 12px 0; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .pane { border-left: 4px solid var(--line); padding-left: 10px; }
+  .pane.red { border-color: var(--red); } .pane.green { border-color: var(--green); } .pane.blue { border-color: var(--blue); }
+  .tag { display:inline-block; font-size: 11px; font-weight:700; padding: 1px 8px; border-radius: 99px; color:#fff; margin-right:6px; }
+  .tag.r { background: var(--red); } .tag.g { background: var(--green); } .tag.b { background: var(--blue); }
+  table { width:100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align:left; padding: 5px 6px; border-bottom: 1px solid var(--line); overflow-wrap: break-word; word-break: normal; vertical-align: top; }
+  td:first-child, td:nth-child(2) { white-space: nowrap; }
+  td.enc { word-break: break-all; }
+  th { color: var(--mut); font-weight: 600; font-size: 12px; }
+  td.enc { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--amber); }
+  td.dec { color: var(--green); font-weight: 600; }
+  td.bad { color: var(--red); font-style: italic; }
+  td.mono, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .chg { animation: flash 1.6s ease-out; }
+  @keyframes flash { 0% { background: color-mix(in srgb, var(--amber) 55%, transparent); } 100% { background: transparent; } }
+  .ok { color: var(--green); font-weight:700; } .no { color: var(--red); font-weight:700; }
+  .q { background: var(--code); color: var(--codeink); border-radius: 8px; padding: 8px 10px; margin: 6px 0; font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  .empty { color: var(--mut); font-style: italic; padding: 8px 0; }
+  .note { color: var(--mut); font-size: 12.5px; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>En direct : ce que voit un voleur, ce que voit l'application</h1>
+      <nav><a href="/presentation">Console de présentation</a><a href="/lab">Atelier SQL</a><a href="/">Page comparative</a><a href="/demo.sql">demo.sql</a></nav>
+    </div>
+    <div class="mut"><span class="dot" id="dot"></span><span id="status">connexion…</span></div>
+  </header>
+
+  <section class="card">
+    <h2>Réseau et TLS : les connexions ouvertes sur la base</h2>
+    <table><thead><tr><th>Connexion</th><th>Origine</th><th>Depuis</th><th>Chiffrée (TLS) ?</th><th>Version · chiffrement</th></tr></thead><tbody id="conns"></tbody></table>
+    <h2 style="margin-top:14px">Ce que le serveur voit : la dernière requête de chaque connexion psql</h2>
+    <div id="queries"></div>
+    <p class="note">Le serveur lit la requête en clair, après le déchiffrement TLS. Un espion sur le réseau voit uniquement des paquets « Application Data » : c'est la capture Wireshark, affichée dans sa propre fenêtre (cette page ne peut pas écouter ton réseau).</p>
+  </section>
+
+  <section class="card">
+    <h2>Table <code>clients_live</code> : celle que tu manipules dans psql</h2>
+    <div id="liveEmpty" class="empty" style="display:none">La table <code>clients_live</code> n'existe pas encore : crée-la dans psql (étape 3).</div>
+    <div class="grid" id="liveGrid">
+      <div class="pane red"><span class="tag r">VOLEUR</span><b>ce que contient la base</b><div id="liveThief"></div></div>
+      <div class="pane green"><span class="tag g">APPLICATION</span><b>avec la clé de l'application</b><div id="liveApp"></div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Les deux tables de référence</h2>
+    <div class="grid">
+      <div class="pane red"><span class="tag r">NON PROTÉGÉE</span><b>clients_clair</b><div id="clair"></div></div>
+      <div class="pane green"><span class="tag g">PROTÉGÉE</span><b>clients_secure</b> <span class="mut">(vue brute)</span><div id="secure"></div></div>
+    </div>
+  </section>
+</main>
+<script>
+const prev = {};
+function esc(s){ return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function renderTable(el, key, view, which) {
+  if (!view.exists) { el.innerHTML = '<div class="empty">table absente</div>'; return; }
+  let h = '<table><thead><tr>' + view.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr></thead><tbody>';
+  view[which].forEach((row, i) => {
+    h += '<tr>' + row.map((c, j) => {
+      const id = key + '-' + i + '-' + j, sig = c.k + '|' + c.v;
+      const cls = c.k === 'txt' ? '' : c.k;
+      const changed = (id in prev) && prev[id] !== sig;
+      prev[id] = sig;
+      return '<td class="' + cls + (changed ? ' chg' : '') + '">' + esc(c.v) + '</td>';
+    }).join('') + '</tr>';
+  });
+  el.innerHTML = h + '</tbody></table>' + (view[which].length ? '' : '<div class="empty">aucune ligne</div>');
+}
+function renderConns(list) {
+  document.getElementById('conns').innerHTML = list.map(c => {
+    const kind = c.app === 'demo-web' ? 'cette page web' : (c.app === 'psql' ? 'psql (ton terminal)' : esc(c.app));
+    const tls = c.ssl ? '<span class="ok">oui</span>' : '<span class="no">non</span>';
+    const det = c.ssl ? esc(c.version + ' · ' + c.cipher + ' · ' + c.bits + ' bits') : (c.app === 'demo-web' ? 'réseau interne Render' : '—');
+    return '<tr><td class="mono">pid ' + c.pid + '</td><td>' + kind + '</td><td class="mono">' + esc(c.since) + '</td><td>' + tls + '</td><td class="mono">' + det + '</td></tr>';
+  }).join('') || '<tr><td colspan="5" class="empty">aucune connexion</td></tr>';
+  const qs = list.filter(c => c.app !== 'demo-web' && c.query && c.state !== 'idle' || (c.app !== 'demo-web' && c.query && c.state === 'idle'));
+  document.getElementById('queries').innerHTML = qs.length
+    ? qs.map(c => '<div class="mut">' + esc(c.app) + ' · pid ' + c.pid + ' · ' + esc(c.state) + '</div><div class="q">' + esc(c.query) + '</div>').join('')
+    : '<div class="empty">Aucune connexion psql pour l’instant : connecte-toi avec <code>render psql …</code></div>';
+}
+async function tick() {
+  try {
+    const r = await fetch('/api/live', {cache: 'no-store'});
+    const d = await r.json();
+    renderConns(d.conns);
+    const live = d.live;
+    document.getElementById('liveEmpty').style.display = live.exists ? 'none' : 'block';
+    document.getElementById('liveGrid').style.display = live.exists ? 'grid' : 'none';
+    if (live.exists) { renderTable(document.getElementById('liveThief'), 'lt', live, 'thief'); renderTable(document.getElementById('liveApp'), 'la', live, 'app'); }
+    renderTable(document.getElementById('clair'), 'c1', d.clair, 'thief');
+    renderTable(document.getElementById('secure'), 'c2', d.secure, 'thief');
+    document.getElementById('dot').className = 'dot';
+    document.getElementById('status').textContent = 'en direct · mis à jour à ' + d.time;
+  } catch (e) {
+    document.getElementById('dot').className = 'dot off';
+    document.getElementById('status').textContent = 'hors ligne (le service se réveille ?)';
+  }
+}
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>
