@@ -30,6 +30,14 @@ def init_db():
                        id serial PRIMARY KEY, nom text NOT NULL, telephone bytea NOT NULL,
                        tel_idx bytea NOT NULL, mot_de_passe text NOT NULL)""")
         n = c.execute("SELECT count(*) FROM clients_clair").fetchone()[0]
+        if n > 0:
+            row = c.execute("SELECT telephone FROM clients_secure ORDER BY id LIMIT 1").fetchone()
+            try:
+                if row:
+                    c.execute("SELECT pgp_sym_decrypt(%s::bytea, %s::text)", (bytes(row[0]), DEMO_KEY))
+            except psycopg.Error:      # lignes chiffrées avec une ancienne clé : on repart de zéro
+                c.execute("TRUNCATE clients_clair, clients_secure RESTART IDENTITY")
+                n = 0
         if n == 0:
             for nom, tel, mdp in [("Awa", "+22670000001", "Secret2026"), ("Issa", "+22670000002", "Azerty123")]:
                 insert_client(c, nom, tel, mdp)
@@ -60,8 +68,13 @@ def index():
         secure = c.execute(
             """SELECT id, nom, left(encode(telephone,'hex'), 40) || '…', left(mot_de_passe, 29) || '…'
                FROM clients_secure ORDER BY id""").fetchall()
-        dechiffre = c.execute(
-            "SELECT id, nom, pgp_sym_decrypt(telephone, %s::text) FROM clients_secure ORDER BY id", (DEMO_KEY,)).fetchall()
+        dechiffre = []
+        for rid, nom, tel in c.execute("SELECT id, nom, telephone FROM clients_secure ORDER BY id").fetchall():
+            try:
+                clair_tel = c.execute("SELECT pgp_sym_decrypt(%s::bytea, %s::text)", (bytes(tel), DEMO_KEY)).fetchone()[0]
+            except psycopg.Error:
+                clair_tel = "illisible (mauvaise clé)"
+            dechiffre.append((rid, nom, clair_tel))
         ssl = c.execute("SELECT ssl, version, cipher, bits FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone()
         version = c.execute("SHOW server_version").fetchone()[0]
         enc = c.execute("SHOW password_encryption").fetchone()[0]
